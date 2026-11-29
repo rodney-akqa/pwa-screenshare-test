@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b4f8a">
+<title>Screen Share Diagnostic</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1217);--ink:light-dark(#10131a,#e8eaef);--mut:light-dark(#5a6170,#9aa1ad);--line:light-dark(#e3e6ec,#262b35);--card:light-dark(#f6f7f9,#161a21);--ok:#1a7f45;--bad:#c1121f;--warn:#b26a00;--acc:#0b4f8a}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:860px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:26px;line-height:1.15;margin:0 0 4px}
+h2{font-size:18px;margin:28px 0 10px}
+p.sub{color:var(--mut);margin:0 0 16px}
+.verdict{padding:16px;border-radius:12px;font-weight:600;font-size:17px;margin:12px 0}
+.verdict.ok{background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)}
+.verdict.bad{background:color-mix(in srgb,var(--bad) 13%,transparent);color:var(--bad)}
+.verdict.warn{background:color-mix(in srgb,var(--warn) 15%,transparent);color:var(--warn)}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td{padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+td:first-child{color:var(--mut);width:44%}
+td:last-child{overflow-wrap:anywhere}
+.y{color:var(--ok);font-weight:600}.n{color:var(--bad);font-weight:600}.u{color:var(--warn);font-weight:600}
+.btns{display:flex;flex-wrap:wrap;gap:8px}
+button{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled{opacity:.45}
+button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+video{width:100%;max-height:50vh;background:#000;border-radius:10px;margin-top:10px;display:none}
+pre{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;font-size:12.5px;overflow:auto;max-height:340px;white-space:pre-wrap;overflow-wrap:anywhere}
+.note{font-size:14px;color:var(--mut)}
+</style>
+</head>
+<body>
+<main>
+<h1>Screen share diagnostic</h1>
+<p class="sub">Checks whether this browser and install mode can capture the screen with <code>getDisplayMedia()</code>. Open it in a normal tab first, then again from the installed app icon, and compare.</p>
+
+<div id="verdict" class="verdict warn">Running checks…</div>
+
+<h2>Environment</h2>
+<table id="env"></table>
+
+<h2>API support</h2>
+<table id="api"></table>
+
+<h2>Live tests</h2>
+<p class="note">Each button calls the API once, from your tap, and logs the exact result. The camera test is a control: it shows whether media capture works at all here.</p>
+<div class="btns">
+  <button class="pri" id="bGdm">Share screen</button>
+  <button id="bGdmV">Share screen (video only)</button>
+  <button id="bLegacy">Legacy getUserMedia screen</button>
+  <button id="bCam">Camera (control)</button>
+  <button id="bRec" disabled>Record 5 s</button>
+  <button id="bStop" disabled>Stop</button>
+</div>
+<video id="vid" autoplay playsinline muted controls></video>
+
+<h2>Install</h2>
+<div class="btns"><button id="bInstall" disabled>Install as app</button></div>
+<p class="note" id="installNote">Waiting for the browser to offer install… If nothing happens, use the browser menu → “Add to Home screen” / “Install app”.</p>
+
+<h2>Report</h2>
+<div class="btns"><button id="bCopy">Copy report</button></div>
+<p class="note" id="copyNote"></p>
+<pre id="log"></pre>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const report = { generated: new Date().toISOString(), env: {}, api: {}, tests: [] };
+const log = (msg, obj) => {
+  const line = `[${new Date().toLocaleTimeString()}] ${msg}` + (obj !== undefined ? '\n' + JSON.stringify(obj, null, 2) : '');
+  $('log').textContent += line + '\n';
+  $('log').scrollTop = $('log').scrollHeight;
+};
+const fmt = v => v === true ? '<span class="y">yes</span>' : v === false ? '<span class="n">no</span>' : v == null ? '<span class="u">unknown</span>' : esc(v);
+const rows = (el, obj) => { el.innerHTML = Object.entries(obj).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${fmt(v)}</td></tr>`).join(''); };
+
+const displayMode = () => ['fullscreen','standalone','minimal-ui','window-controls-overlay','browser'].find(m => matchMedia(`(display-mode: ${m})`).matches) || 'unknown';
+
+async function gatherEnv() {
+  const e = report.env;
+  e['User agent'] = navigator.userAgent;
+  if (navigator.userAgentData) {
+    e['Brands'] = navigator.userAgentData.brands.map(b => `${b.brand} ${b.version}`).join(', ');
+    e['Mobile (UA-CH)'] = navigator.userAgentData.mobile;
+    e['Platform (UA-CH)'] = navigator.userAgentData.platform;
+    try {
+      const h = await navigator.userAgentData.getHighEntropyValues(['platformVersion','fullVersionList','model']);
+      e['Platform version'] = h.platformVersion || '';
+      e['Device model'] = h.model || '';
+      e['Full versions'] = (h.fullVersionList || []).map(b => `${b.brand} ${b.version}`).join(', ');
+    } catch {}
+  }
+  e['Display mode'] = displayMode();
+  e['Running as installed app'] = displayMode() !== 'browser' || !!navigator.standalone;
+  e['Launched from TWA (referrer)'] = document.referrer.startsWith('android-app://') ? document.referrer : false;
+  e['Secure context (HTTPS)'] = window.isSecureContext;
+  e['Top-level page (not iframe)'] = window.top === window.self;
+  const pp = document.permissionsPolicy || document.featurePolicy;
+  e['Permissions policy allows display-capture'] = pp && pp.allowsFeature ? pp.allowsFeature('display-capture') : null;
+  e['Service worker supported'] = 'serviceWorker' in navigator;
+  if ('serviceWorker' in navigator) {
+    try {
+      const reg = await navigator.serviceWorker.register('sw.js');
+      e['Service worker registered'] = true;
+      e['SW scope'] = reg.scope;
+    } catch (err) { e['Service worker registered'] = false; e['SW error'] = `${err.name}: ${err.message}`; }
+  }
+  e['Screen'] = `${screen.width}×${screen.height} @${devicePixelRatio}x`;
+  rows($('env'), e);
+}
+
+async function gatherApi() {
+  const a = report.api, md = navigator.mediaDevices;
+  a['navigator.mediaDevices'] = !!md;
+  a['getDisplayMedia exposed'] = !!(md && typeof md.getDisplayMedia === 'function');
+  a['getDisplayMedia on navigator (legacy)'] = typeof navigator.getDisplayMedia === 'function';
+  a['getUserMedia exposed'] = !!(md && typeof md.getUserMedia === 'function');
+  a['CaptureController'] = typeof window.CaptureController === 'function';
+  a['MediaRecorder'] = typeof window.MediaRecorder === 'function';
+  a['RTCPeerConnection'] = typeof window.RTCPeerConnection === 'function';
+  if (md && md.getSupportedConstraints) {
+    const c = md.getSupportedConstraints();
+    a['Constraint: displaySurface'] = !!c.displaySurface;
+    a['Constraint: suppressLocalAudioPlayback'] = !!c.suppressLocalAudioPlayback;
+  }
+  if (navigator.permissions) {
+    for (const name of ['display-capture', 'camera', 'microphone']) {
+      try { a[`Permission state: ${name}`] = (await navigator.permissions.query({ name })).state; }
+      catch (err) { a[`Permission state: ${name}`] = `not queryable (${err.name})`; }
+    }
+  }
+  rows($('api'), a);
+}
+
+function setVerdict(cls, text) { const v = $('verdict'); v.className = 'verdict ' + cls; v.textContent = text; }
+function initialVerdict() {
+  const e = report.env, a = report.api;
+  if (!e['Secure context (HTTPS)']) return setVerdict('bad', 'Not a secure context. Serve over HTTPS (or localhost) or no capture API will be available.');
+  if (!a['getDisplayMedia exposed']) return setVerdict('bad', `getDisplayMedia() is not exposed here (${e['Display mode']} mode). Screen sharing from the web is unsupported in this browser.`);
+  if (e['Permissions policy allows display-capture'] === false) return setVerdict('warn', 'getDisplayMedia() exists but this frame’s permissions policy blocks display-capture.');
+  setVerdict('warn', 'getDisplayMedia() is exposed. Tap “Share screen” to confirm it actually works.');
+}
+
+let stream = null;
+function attach(s, label) {
+  stream = s;
+  const v = $('vid'); v.srcObject = s; v.style.display = 'block';
+  $('bStop').disabled = false; $('bRec').disabled = typeof MediaRecorder !== 'function';
+  const tracks = s.getTracks().map(t => ({
+    kind: t.kind, label: t.label, readyState: t.readyState,
+    settings: t.getSettings ? t.getSettings() : null,
+    capabilities: t.getCapabilities ? t.getCapabilities() : null
+  }));
+  s.getTracks().forEach(t => t.addEventListener('ended', () => log(`${t.kind} track ended (user or system stopped sharing)`)));
+  log(`${label}: SUCCESS`, tracks);
+  return tracks;
+}
+function stopAll() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; $('vid').srcObject = null; $('vid').style.display = 'none';
+  $('bStop').disabled = true; $('bRec').disabled = true;
+  log('Stopped all tracks');
+}
+
+async function runTest(label, fn, isScreen) {
+  stopAll();
+  const t0 = performance.now();
+  const rec = { test: label, displayMode: displayMode(), at: new Date().toISOString() };
+  try {
+    const s = await fn();
+    rec.result = 'success';
+    rec.tracks = attach(s, label);
+    if (isScreen) setVerdict('ok', `Screen capture WORKS here (${displayMode()} mode).`);
+  } catch (err) {
+    rec.result = 'error';
+    rec.error = { name: err && err.name, message: err && err.message };
+    log(`${label}: FAILED — ${rec.error.name}: ${rec.error.message}`);
+    if (isScreen && report.api['getDisplayMedia exposed']) {
+      const hint = err && err.name === 'NotAllowedError' ? ' (denied by user, policy, or unsupported platform)' : '';
+      setVerdict('bad', `getDisplayMedia() failed: ${rec.error.name}${hint}.`);
+    }
+  }
+  rec.ms = Math.round(performance.now() - t0);
+  report.tests.push(rec);
+}
+
+$('bGdm').onclick = () => runTest('getDisplayMedia({video, audio})', () => {
+  if (!navigator.mediaDevices?.getDisplayMedia) throw Object.assign(new Error('navigator.mediaDevices.getDisplayMedia is undefined'), { name: 'NotSupported' });
+  return navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+}, true);
+$('bGdmV').onclick = () => runTest('getDisplayMedia({video})', () => {
+  if (!navigator.mediaDevices?.getDisplayMedia) throw Object.assign(new Error('navigator.mediaDevices.getDisplayMedia is undefined'), { name: 'NotSupported' });
+  return navigator.mediaDevices.getDisplayMedia({ video: true });
+}, true);
+$('bLegacy').onclick = () => runTest('Legacy getUserMedia screen constraints', async () => {
+  const md = navigator.mediaDevices;
+  if (!md?.getUserMedia) throw Object.assign(new Error('getUserMedia unavailable'), { name: 'NotSupported' });
+  const attempts = [
+    ['chromeMediaSource:screen', { video: { mandatory: { chromeMediaSource: 'screen' } } }],
+    ['mediaSource:screen (old Firefox)', { video: { mediaSource: 'screen' } }]
+  ];
+  let last;
+  for (const [name, c] of attempts) {
+    try { const s = await md.getUserMedia(c); log(`Legacy path worked: ${name}`); return s; }
+    catch (err) { last = err; log(`Legacy ${name} → ${err.name}: ${err.message}`); }
+  }
+  throw last;
+}, true);
+$('bCam').onclick = () => runTest('getUserMedia camera (control)', () => navigator.mediaDevices.getUserMedia({ video: true }), false);
+$('bStop').onclick = stopAll;
+
+$('bRec').onclick = () => {
+  if (!stream) return;
+  const chunks = []; let mr;
+  try { mr = new MediaRecorder(stream); } catch (err) { log(`MediaRecorder failed: ${err.name}: ${err.message}`); return; }
+  mr.ondataavailable = e => e.data.size && chunks.push(e.data);
+  mr.onstop = () => {
+    const blob = new Blob(chunks, { type: mr.mimeType });
+    log(`Recorded ${(blob.size / 1024).toFixed(1)} KB as ${mr.mimeType} — frames are flowing if size > 0`);
+    report.tests.push({ test: 'MediaRecorder 5s', bytes: blob.size, mimeType: mr.mimeType });
+    const v = $('vid'); v.srcObject = null; v.src = URL.createObjectURL(blob); v.muted = false;
+  };
+  mr.start(); log('Recording 5 s…'); $('bRec').disabled = true;
+  setTimeout(() => mr.state !== 'inactive' && mr.stop(), 5000);
+};
+
+let deferred = null;
+addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); deferred = e;
+  $('bInstall').disabled = false;
+  $('installNote').textContent = 'The browser says this page is installable. Install it, open it from the home screen icon, and run the tests again.';
+  log('beforeinstallprompt fired: page is installable');
+});
+addEventListener('appinstalled', () => { log('appinstalled fired'); $('installNote').textContent = 'Installed. Now open it from the home screen icon.'; });
+$('bInstall').onclick = async () => {
+  if (!deferred) return;
+  deferred.prompt();
+  const { outcome } = await deferred.userChoice;
+  log(`Install prompt outcome: ${outcome}`); deferred = null; $('bInstall').disabled = true;
+};
+if (displayMode() !== 'browser') $('installNote').textContent = `You are running the installed app (${displayMode()} mode).`;
+
+$('bCopy').onclick = async () => {
+  const text = JSON.stringify(report, null, 2) + '\n\n--- log ---\n' + $('log').textContent;
+  try { await navigator.clipboard.writeText(text); $('copyNote').textContent = 'Copied. Paste it into the chat.'; }
+  catch { $('copyNote').textContent = 'Clipboard blocked: select the log below and copy it manually.'; $('log').textContent = text; }
+};
+
+(async () => {
+  await gatherEnv(); await gatherApi(); initialVerdict();
+  log('Checks complete', { displayMode: displayMode(), getDisplayMedia: report.api['getDisplayMedia exposed'] });
+})();
+}
+</script>
+</body>
+</html>
